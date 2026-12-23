@@ -3,7 +3,7 @@
 單一 `index.html` 打包的網頁小遊戲，開檔即玩。
 
 ## 線上遊玩
-👉 https://github.io
+👉 https://yuxiang1219.github.io/homework3/
 
 ## 遊戲玩法
 - **目標**：移動底部接物板接住藍色能量球與金色星星，躲開紅色炸彈。
