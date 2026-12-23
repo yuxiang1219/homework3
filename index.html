@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+<title>Neon Catch 霓虹接星星</title>
+<style>
+:root{--bg:#0b0f19;--panel:rgba(20,27,45,.85);--text:#f1f5f9;--muted:#94a3b8;--accent:#38bdf8}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:radial-gradient(circle at top,#172554,var(--bg) 65%);color:var(--text);font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans TC",sans-serif;min-height:100dvh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:16px;overflow:hidden;touch-action:none}
+.hud{width:min(480px,100%);display:flex;justify-content:space-between;align-items:center;background:var(--panel);border:1px solid rgba(148,163,184,.2);border-radius:14px;padding:10px 16px;backdrop-filter:blur(8px);font-size:14px}
+.hud strong{color:var(--accent);font-size:18px;margin-left:4px}
+.stage-wrap{position:relative;width:min(480px,100%);aspect-ratio:3/4;border-radius:18px;overflow:hidden;border:1px solid rgba(56,189,248,.35);box-shadow:0 20px 60px rgba(0,0,0,.55);background:#070b14}
+canvas{width:100%;height:100%;display:block}
+.overlay{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:24px;text-align:center;background:rgba(7,11,20,.78);backdrop-filter:blur(6px)}
+.overlay.hidden{display:none}
+h1{font-size:28px;letter-spacing:.5px}
+p{color:var(--muted);font-size:14px;line-height:1.6;max-width:320px}
+.btn{border:none;border-radius:999px;padding:12px 26px;font-size:15px;font-weight:700;cursor:pointer;color:#06101d;background:linear-gradient(135deg,var(--accent),#818cf8);transition:transform .12s ease}
+.btn:active{transform:scale(.96)}
+.controls{width:min(480px,100%);display:flex;justify-content:center;gap:10px}
+.chip{background:var(--panel);border:1px solid rgba(148,163,184,.2);color:var(--text);border-radius:10px;padding:8px 14px;font-size:13px;cursor:pointer}
+</style>
+</head>
+<body>
+<div class="hud">
+<div>分數<strong id="score">0</strong></div>
+<div>連擊<strong id="combo">0x</strong></div>
+<div>生命<strong id="lives">3</strong></div>
+<div>最高<strong id="best">0</strong></div>
+</div>
+<div class="stage-wrap">
+<canvas id="game" width="480" height="640"></canvas>
+<div id="overlay" class="overlay">
+<h1 id="title">Neon Catch</h1>
+<p id="desc">左右移動接住藍色能量球與金色星星，躲開紅色炸彈！連擊越高得分越快。</p>
+<button id="startBtn" class="btn">開始遊戲</button>
+</div>
+</div>
+<div class="controls">
+<button id="pauseBtn" class="chip">暫停 (P)</button>
+<button id="soundBtn" class="chip">音效：開</button>
+</div>
+<script>
+const canvas=document.getElementById('game'),ctx=canvas.getContext('2d');
+const scoreEl=document.getElementById('score'),comboEl=document.getElementById('combo'),livesEl=document.getElementById('lives'),bestEl=document.getElementById('best');
+const overlay=document.getElementById('overlay'),titleEl=document.getElementById('title'),descEl=document.getElementById('desc');
+const startBtn=document.getElementById('startBtn'),pauseBtn=document.getElementById('pauseBtn'),soundBtn=document.getElementById('soundBtn');
+const BEST_KEY='neon_catch_best_v1';
+let bestScore=Number(localStorage.getItem(BEST_KEY)||0);bestEl.textContent=bestScore;
+let audioCtx=null,soundOn=true;
+function beep(freq=520,duration=.08,type='sine'){
+if(!soundOn)return;
+if(!audioCtx)audioCtx=new(window.AudioContext||window.webkitAudioContext)();
+const osc=audioCtx.createOscillator(),gain=audioCtx.createGain();
+osc.type=type;osc.frequency.value=freq;
+gain.gain.setValueAtTime(.08,audioCtx.currentTime);
+gain.gain.exponentialRampToValueAtTime(.001,audioCtx.currentTime+duration);
+osc.connect(gain);gain.connect(audioCtx.destination);
+osc.start();osc.stop(audioCtx.currentTime+duration);
+}
+const keys={left:false,right:false};
+let state='menu',score=0,combo=0,lives=3,spawnTimer=0,elapsed=0,items=[],particles=[];
+const player={w:96,h:16,x:canvas.width/2-48,y:canvas.height-44,speed:440};
+function resetGame(){score=0;combo=0;lives=3;spawnTimer=0;elapsed=0;items=[];particles=[];player.x=canvas.width/2-player.w/2;syncHud();}
+function syncHud(){
+scoreEl.textContent=score;comboEl.textContent=`${combo}x`;livesEl.textContent=lives;
+if(score>bestScore){bestScore=score;localStorage.setItem(BEST_KEY,String(bestScore));}
+bestEl.textContent=bestScore;
+}
+function spawnParticles(x,y,color,count=10){
+for(let i=0;i<count;i++){
+const angle=Math.random()*Math.PI*2,speed=60+Math.random()*180;
+particles.push({x,y,vx:Math.cos(angle)*speed,vy:Math.sin(angle)*speed,life:.35+Math.random()*.25,color});
+}
+}
+function spawnItem(){
+const r=Math.random(),kind=r>.84?'star':r<.24?'bomb':'orb';
+const difficulty=Math.min(2.2,1+elapsed/35);
+items.push({kind,x:26+Math.random()*(canvas.width-52),y:-24,radius:kind==='star'?15:14,vy:(165+Math.random()*110)*difficulty});
+}
+function startGame(){resetGame();state='playing';overlay.classList.add('hidden');pauseBtn.textContent='暫停 (P)';beep(660,.1,'triangle');}
+function togglePause(){
+if(state==='playing'){state='paused';titleEl.textContent='已暫停';descEl.textContent='按 P 或點下方按鈕繼續遊戲。';startBtn.textContent='繼續遊戲';overlay.classList.remove('hidden');pauseBtn.textContent='繼續 (P)';}
+else if(state==='paused'){state='playing';overlay.classList.add('hidden');pauseBtn.textContent='暫停 (P)';}
+}
+function gameOver(){state='gameover';titleEl.textContent='遊戲結束';descEl.textContent=`本局得分 ${score} 分（最高紀錄 ${bestScore} 分）。`;startBtn.textContent='再玩一次';overlay.classList.remove('hidden');beep(200,.25,'sawtooth');}
+startBtn.addEventListener('click',()=>state==='paused'?togglePause():startGame());
+pauseBtn.addEventListener('click',togglePause);
+soundBtn.addEventListener('click',()=>{soundOn=!soundOn;soundBtn.textContent=`音效：${soundOn?'開':'關'}`;});
+window.addEventListener('keydown',e=>{
+if(e.key==='ArrowLeft'||e.key.toLowerCase()==='a')keys.left=true;
+if(e.key==='ArrowRight'||e.key.toLowerCase()==='d')keys.right=true;
+if(e.key.toLowerCase()==='p')togglePause();
+});
+window.addEventListener('keyup',e=>{
+if(e.key==='ArrowLeft'||e.key.toLowerCase()==='a')keys.left=false;
+if(e.key==='ArrowRight'||e.key.toLowerCase()==='d')keys.right=false;
+});
+function movePlayerToClientX(clientX){
+const rect=canvas.getBoundingClientRect(),ratio=(clientX-rect.left)/rect.width;
+player.x=Math.max(0,Math.min(canvas.width-player.w,ratio*canvas.width-player.w/2));
+}
+canvas.addEventListener('pointermove',e=>{if(state==='playing'&&e.pointerType!=='mouse')movePlayerToClientX(e.clientX);});
+canvas.addEventListener('pointerdown',e=>{if(state==='playing')movePlayerToClientX(e.clientX);});
+let lastTime=performance.now();
+function loop(now){
+const dt=Math.min(.05,(now-lastTime)/1000);lastTime=now;
+if(state==='playing'){
+elapsed+=dt;
+if(keys.left)player.x-=player.speed*dt;
+if(keys.right)player.x+=player.speed*dt;
+player.x=Math.max(0,Math.min(canvas.width-player.w,player.x));
+spawnTimer-=dt;
+if(spawnTimer<=0){spawnItem();spawnTimer=Math.max(.28,.78-elapsed*.012);}
+for(let i=items.length-1;i>=0;i--){
+const it=items[i];it.y+=it.vy*dt;
+if(it.x+it.radius>player.x&&it.x-it.radius<player.x+player.w&&it.y+it.radius>player.y&&it.y-it.radius<player.y+player.h){
+if(it.kind==='bomb'){
+lives-=1;combo=0;spawnParticles(it.x,it.y,'#fb7185',16);beep(160,.18,'sawtooth');items.splice(i,1);syncHud();
+if(lives<=0){gameOver();break;}
+}else{
+combo+=1;score+=(it.kind==='star'?30:10)*(1+Math.floor(combo/5));
+spawnParticles(it.x,it.y,it.kind==='star'?'#facc15':'#38bdf8',12);
+beep(it.kind==='star'?920:580+combo*18,.08,'sine');
+items.splice(i,1);syncHud();
+}
+continue;
+}
+if(it.y-it.radius>canvas.height){if(it.kind!=='bomb'){combo=0;syncHud();}items.splice(i,1);}
+}
+}
+for(let i=particles.length-1;i>=0;i--){const p=particles[i];p.x+=p.vx*dt;p.y+=p.vy*dt;p.life-=dt;if(p.life<=0)particles.splice(i,1);}
+ctx.clearRect(0,0,canvas.width,canvas.height);
+ctx.fillStyle='#38bdf8';ctx.beginPath();ctx.roundRect(player.x,player.y,player.w,player.h,8);ctx.fill();
+for(const it of items){ctx.beginPath();ctx.arc(it.x,it.y,it.radius,0,Math.PI*2);ctx.fillStyle=it.kind==='bomb'?'#fb7185':it.kind==='star'?'#facc15':'#38bdf8';ctx.fill();}
+for(const p of particles){ctx.globalAlpha=Math.max(0,p.life*2);ctx.fillStyle=p.color;ctx.fillRect(p.x-3,p.y-3,6,6);}
+ctx.globalAlpha=1;requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
